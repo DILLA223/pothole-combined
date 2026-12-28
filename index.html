@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04141f">
+<title>Pothole Watch</title>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#000;color:#e6f6ff;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#stage{position:fixed;inset:0}
+#cv{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+#vid{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;display:flex;justify-content:space-between;gap:10px;font-size:13px;background:linear-gradient(#000a,#0000)}
+#alert{position:fixed;left:12px;right:12px;top:calc(56px + env(safe-area-inset-top,0px));padding:16px;border-radius:12px;background:#dc2626;color:#fff;font-size:28px;font-weight:700;text-align:center}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;justify-content:center;background:linear-gradient(#0000,#000b)}
+button{font:inherit;font-weight:600;color:#e6f6ff;background:#0b2a3b;border:1px solid #22d3ee;border-radius:10px;padding:12px 18px;min-height:48px;cursor:pointer}
+button.go{background:#22d3ee;color:#04141f}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.sheet{position:fixed;inset:0;background:#04141f;overflow:auto;padding:calc(20px + env(safe-area-inset-top,0px)) 18px calc(20px + env(safe-area-inset-bottom,0px))}
+.sheet>div{max-width:560px;margin:auto}
+h1{margin:0 0 8px;font-size:26px}h2{margin:0 0 12px}
+p{color:#8fb3c2}.warn{color:#f59e0b}
+#note{color:#f59e0b;min-height:22px}
+.row{display:grid;grid-template-columns:96px 1fr;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #12485c;font-size:13px}
+.row img{width:96px;height:54px;object-fit:cover;border-radius:4px;background:#000}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.pn{background:#07202e;border:1px solid #12485c;border-radius:10px;padding:12px;margin-bottom:12px}
+.pn h3{margin:0 0 10px;font-size:14px;color:#22d3ee}
+label.btn{display:inline-block;font-weight:600;color:#e6f6ff;background:#0b2a3b;border:1px solid #22d3ee;border-radius:10px;padding:12px 18px;min-height:48px;cursor:pointer}
+input[type=file]{display:none}
+.dmg{display:grid;grid-template-columns:110px 1fr;gap:12px;align-items:center}
+#crop{width:110px;height:84px;background:#000;border:1px solid #22d3ee;border-radius:6px}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 10px}dt{color:#8fb3c2}dd{margin:0;font-weight:600}
+.badge{display:inline-block;border-radius:99px;padding:1px 12px;font-size:13px;font-weight:700;color:#fff}
+.High,.Severe{background:#dc2626}.Moderate{background:#d97706}.Low{background:#16a34a}
+.sum{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+#donut{width:130px;height:130px;border-radius:50%;display:grid;place-items:center;background:#12485c}
+#donut div{width:90px;height:90px;border-radius:50%;background:#07202e;display:grid;place-items:center;text-align:center;font-size:12px;color:#8fb3c2}
+#donut b{display:block;font-size:22px;color:#e6f6ff}
+.leg{display:grid;gap:5px;flex:1;min-width:130px}.leg span{display:flex;justify-content:space-between;gap:10px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}
+#photo{width:100%;border-radius:8px;margin:0 0 12px}
+#pnote{color:#f59e0b;min-height:22px;margin:0 0 8px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:8px;margin-bottom:10px}
+.stats div{background:#04141f;border-radius:8px;padding:8px;text-align:center}
+.stats b{display:block;font-size:22px;color:#e6f6ff}.stats span{font-size:12px;color:#8fb3c2}
+#chart,#trail{width:100%;height:auto;display:block;border-radius:8px;margin-top:8px;background:#04141f}
+.srow{padding:8px 0;border-bottom:1px solid #12485c;font-size:13px;display:flex;justify-content:space-between;gap:10px}
+.src-confirmed{background:#16a34a}.src-felt{background:#d97706}.src-seen{background:#0284c7}
+#schart{width:100%;height:auto;display:block;border-radius:8px;margin-top:8px;background:#04141f}
+a.btn{display:inline-block;font-weight:600;color:#e6f6ff;text-decoration:none;background:#0b2a3b;border:1px solid #22d3ee;border-radius:10px;padding:12px 18px;min-height:48px;line-height:1.6}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv"></canvas><video id="vid" playsinline muted></video></div>
+<div id="hud"><span id="status">Ready</span><span id="srv"></span><span id="counts"></span></div>
+<div id="alert" role="alert" hidden></div>
+<div id="bar" hidden>
+  <button id="mute">Sound on</button><button id="logbtn">Dashboard</button><button id="stop">Stop</button>
+</div>
+<div id="intro" class="sheet"><div>
+  <h1>Pothole Watch</h1>
+  <p>Mount your phone on the dashboard facing the road. The app warns you about potholes ahead and cars that are close, using a beep and a spoken message. The phone motion sensor and GPS also stream to the Python server, which matches what the camera sees with what the car actually hits, and keeps a shared live log. If the server cannot be reached, camera detection still works. The dashboard shows live data, damage analysis, road condition and history, and can analyze photos.</p>
+  <p class="warn">Fix the phone in a mount before driving and never touch it while the car is moving. This is a warning aid only. It can miss potholes and can flag things that are not potholes, so keep watching the road.</p>
+  <button id="start" class="go">Start driving</button> <button id="dash2">Dashboard and photos</button>
+  <div id="note" role="status"></div>
+</div></div>
+<div id="logp" class="sheet" hidden><div>
+  <h2>Dashboard</h2>
+  <div class="acts">
+    <label class="btn">Analyze a photo<input type="file" id="file" accept="image/*"></label>
+    <button id="csv">Export CSV</button><button id="clear">Clear history</button><button id="closelog" class="go">Close</button>
+  </div>
+  <div id="pnote" role="status"></div>
+  <canvas id="photo" hidden></canvas>
+  <div class="pn"><h3>Live data</h3>
+    <div class="stats">
+      <div><b id="sSpeed">-</b><span>km/h</span></div><div><b id="sDist">0.0</b><span>km driven</span></div>
+      <div><b id="sTime">00:00</b><span>time</span></div><div><b id="sPot">0</b><span>potholes logged</span></div>
+      <div><b id="sRate">-</b><span>per km</span></div>
+    </div>
+    <canvas id="chart" width="560" height="120"></canvas>
+    <canvas id="trail" width="560" height="220"></canvas>
+  </div>
+  <div class="pn"><h3>Sensor (from the Python server)</h3>
+    <div class="stats">
+      <div><b id="xAcc">-</b><span>bump now</span></div><div><b id="xPeak">-</b><span>peak, 10 s</span></div><div><b id="xHz">-</b><span>sensor Hz</span></div>
+      <div><b id="xConf">0</b><span>confirmed</span></div><div><b id="xFelt">0</b><span>felt only</span></div><div><b id="xSeen">0</b><span>seen only</span></div>
+    </div>
+    <canvas id="schart" width="560" height="120"></canvas>
+  </div>
+  <div class="pn"><h3>Server log (camera and sensor, all devices)</h3>
+    <div class="acts"><a class="btn" id="scsv" href="#">Server CSV</a> <a class="btn" id="sgeo" href="#">Map file (GeoJSON)</a></div>
+    <div id="srvlog"><p>No entries yet.</p></div>
+  </div>
+  <div class="pn"><h3>Damage analysis</h3>
+    <div class="dmg"><canvas id="crop" width="110" height="84"></canvas>
+      <dl><dt>Defect type</dt><dd id="dType">None yet</dd><dt>Confidence</dt><dd id="dConf">-</dd><dt>Size</dt><dd id="dSize">-</dd><dt>Severity</dt><dd id="dSev">-</dd></dl></div></div>
+  <div class="pn"><h3>Road condition summary</h3>
+    <div class="sum"><div id="donut"><div><span><b id="dmgPct">0%</b>Damaged</span></div></div>
+      <div class="leg">
+        <span><em><i class="dot" style="background:#16a34a"></i>Healthy</em><b id="pH">100%</b></span>
+        <span><em><i class="dot" style="background:#d97706"></i>Moderate</em><b id="pM">0%</b></span>
+        <span><em><i class="dot" style="background:#dc2626"></i>Severe</em><b id="pS">0%</b></span>
+      </div></div></div>
+  <div class="pn"><h3>Inspection history</h3><div id="loglist"></div></div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+let CFG={model:'best.onnx',size:640,classes:['pothole']},SZ=640,pc=null,pctx=null;
+let sess=null,provider='wasm',stream=null,running=false,dets=[],muted=false,pos=null,audio=null,wake=null;
+let lastAlert=0,lastLog=0,alertUntil=0,log=[],ms=0;
+const status=t=>$('status').textContent=t;
+const isPot=d=>/pothole/i.test(CFG.classes[d.cls]||'');
+const nameOf=d=>{const n=CFG.classes[d.cls]||'object';return n.charAt(0).toUpperCase()+n.slice(1)};
+
+async function loadConfig(){
+  try{const r=await fetch('config.json',{cache:'no-cache'});if(r.ok){const c=await r.json();if(c&&c.model&&c.size&&Array.isArray(c.classes))CFG=c}}catch(e){}
+  SZ=CFG.size;pc=document.createElement('canvas');pc.width=pc.height=SZ;pctx=pc.getContext('2d',{willReadFrequently:true});
+}
+const makeSession=eps=>ort.InferenceSession.create(CFG.model,{executionProviders:eps});
+async function loadModel(){
+  if(typeof ort==='undefined'){$('note').textContent='The model runtime did not download. Check your connection.';return false}
+  if(location.protocol==='file:'){$('note').textContent='Opened as a local file. Host the folder on a website (for example Netlify or GitHub Pages) instead.';return false}
+  await loadConfig();ort.env.wasm.numThreads=1;
+  const tries=('gpu' in navigator)?[['webgpu','wasm'],['wasm']]:[['wasm']];let err=null;
+  for(const eps of tries){try{sess=await makeSession(eps);provider=eps[0];return true}catch(e){err=e}}
+  $('note').textContent='Model error: '+(err&&err.message?err.message:err);return false;
+}
+function letterbox(src,W,H){
+  const r=Math.min(SZ/W,SZ/H),nw=Math.round(W*r),nh=Math.round(H*r),px=(SZ-nw)/2,py=(SZ-nh)/2;
+  pctx.fillStyle='rgb(114,114,114)';pctx.fillRect(0,0,SZ,SZ);pctx.drawImage(src,px,py,nw,nh);
+  const d=pctx.getImageData(0,0,SZ,SZ).data,N=SZ*SZ,f=new Float32Array(3*N);
+  for(let i=0;i<N;i++){f[i]=d[i*4]/255;f[N+i]=d[i*4+1]/255;f[2*N+i]=d[i*4+2]/255}
+  return{f,r,px,py,W,H};
+}
+async function infer(L){const res=await sess.run({[sess.inputNames[0]]:new ort.Tensor('float32',L.f,[1,3,SZ,SZ])});return res[sess.outputNames[0]].data}
+function mkBox(L,cx,cy,w,h){
+  let x=(cx-w/2-L.px)/L.r,y=(cy-h/2-L.py)/L.r,bw=w/L.r,bh=h/L.r;
+  x=Math.max(0,x);y=Math.max(0,y);bw=Math.min(bw,L.W-x);bh=Math.min(bh,L.H-y);
+  return bw>2&&bh>2?{x,y,w:bw,h:bh}:null;
+}
+function iou(a,b){const x1=Math.max(a.x,b.x),y1=Math.max(a.y,b.y),x2=Math.min(a.x+a.w,b.x+b.w),y2=Math.min(a.y+a.h,b.y+b.h);const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);return i/(a.w*a.h+b.w*b.h-i||1)}
+function nms(c,max){c.sort((a,b)=>b.conf-a.conf);const k=[];for(const d of c){if(k.length>=max)break;if(k.every(m=>m.cls!==d.cls||iou(m,d)<.45))k.push(d)}return k}
+function decode(o,L){
+  const NC=CFG.classes.length,A=o.length/(4+NC),c=[];
+  if(!Number.isInteger(A))throw new Error('Model output does not match config.json');
+  const potCls=CFG.classes.map(n=>/pothole/i.test(n));
+  for(let i=0;i<A;i++){
+    let bs=0,bc=0;for(let k=0;k<NC;k++){const s=o[(4+k)*A+i];if(s>bs){bs=s;bc=k}}
+    if(bs<(potCls[bc]?.35:.45))continue;
+    const b=mkBox(L,o[i],o[A+i],o[2*A+i],o[3*A+i]);if(b)c.push({...b,conf:bs,cls:bc});
+  }
+  return nms(c,12);
+}
+const zone=d=>{const v=(d.y+d.h)/vid.videoHeight;return v>.75?'close':v>.6?'mid':'far'};
+function drawBox(d,col,t){
+  ctx.strokeStyle=col;ctx.strokeRect(d.x,d.y,d.w,d.h);
+  const fs=Math.max(14,cv.width/50);ctx.font='bold '+fs+'px system-ui';
+  const tw=ctx.measureText(t).width+10;ctx.fillStyle=col;ctx.fillRect(d.x,Math.max(0,d.y-fs-6),tw,fs+6);
+  ctx.fillStyle='#000';ctx.fillText(t,d.x+5,Math.max(fs,d.y-6));
+}
+function draw(){
+  if(!running)return;
+  if(vid.videoWidth){
+    if(cv.width!==vid.videoWidth){cv.width=vid.videoWidth;cv.height=vid.videoHeight}
+    ctx.drawImage(vid,0,0);ctx.lineWidth=Math.max(3,cv.width/300);
+    for(const d of dets){const p=isPot(d);drawBox(d,p?'#f59e0b':'#22d3ee',(p?'Pothole '+zone(d):nameOf(d))+' '+Math.round(d.conf*100)+'%')}
+  }
+  requestAnimationFrame(draw);
+}
+function beep(){if(muted||!audio)return;try{const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;g.gain.value=.3;o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+.18)}catch(e){}}
+function speak(t){if(muted||!('speechSynthesis' in window))return;try{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t))}catch(e){}}
+function alertNow(msg){
+  const now=Date.now();$('alert').textContent=msg;$('alert').hidden=false;alertUntil=now+1500;
+  if(now-lastAlert>3000){lastAlert=now;beep();speak(msg)}
+}
+function evaluate(L){
+  const W=L.W,H=L.H,pots=dets.filter(isPot),cars=dets.filter(d=>!isPot(d));let msg='';
+  cond=condOf(pots,W,H);sample(pots.length);camSight(pots,W,H);
+  if(pots.some(d=>(d.y+d.h)/H>.72&&Math.abs(d.x+d.w/2-W/2)<W*.3))msg='Pothole ahead';
+  else if(cars.some(d=>Math.abs(d.x+d.w/2-W/2)<W*.2&&d.w/W>.4))msg='Car close ahead';
+  $('counts').textContent='Potholes '+pots.length+'  Vehicles '+cars.length+'  '+Math.round(ms)+' ms';
+  if(msg)alertNow(msg);else if(Date.now()>alertUntil)$('alert').hidden=true;
+  if(pots.length&&pots[0].conf>=.5&&Date.now()-lastLog>4000)record(vid,vid.videoWidth,vid.videoHeight,pots,true);
+}
+function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())}
+let cond={h:100,m:0,s:0},lastTop=null;
+const sevOf=(d,W,H)=>{const v=(d.w*d.h)/(W*H)*d.conf;return v>.04?'High':v>.015?'Moderate':'Low'};
+function condOf(pots,W,H){
+  const road=W*H*.5,sh={High:0,Moderate:0,Low:0};pots.forEach(d=>sh[sevOf(d,W,H)]+=d.w*d.h);
+  let s=Math.min(100,sh.High/road*300),m=Math.min(100-s,(sh.Moderate+sh.Low)/road*300);s=Math.round(s);m=Math.round(m);
+  return{h:100-s-m,m,s};
+}
+function topOf(pots,W,H){const rk={High:2,Moderate:1,Low:0};return [...pots].sort((a,b)=>rk[sevOf(b,W,H)]-rk[sevOf(a,W,H)]||b.conf-a.conf)[0]}
+function cropOf(src,d){const c=document.createElement('canvas');c.width=110;c.height=84;c.getContext('2d').drawImage(src,d.x,d.y,d.w,d.h,0,0,110,84);return c.toDataURL('image/jpeg',.7)}
+function record(src,W,H,pots,gps){
+  lastLog=Date.now();
+  const d=topOf(pots,W,H),sev=sevOf(d,W,H);
+  const t=document.createElement('canvas');t.width=160;t.height=90;t.getContext('2d').drawImage(src,0,0,160,90);
+  lastTop={type:'Pothole',conf:d.conf,size:Math.round(d.w*d.h),sev,crop:cropOf(src,d)};
+  log.unshift({t:stamp(),lat:gps&&pos?+pos.latitude.toFixed(6):null,lon:gps&&pos?+pos.longitude.toFixed(6):null,conf:+d.conf.toFixed(2),sev:sev==='High'?'Severe':sev,size:lastTop.size,img:t.toDataURL('image/jpeg',.5)});
+  log=log.slice(0,50);saveLog();
+  if(gps){session.logged++;if(pos)trackPots.push({lat:pos.latitude,lon:pos.longitude,sev})}
+}
+function saveLog(){try{localStorage.setItem('pw-log',JSON.stringify(log))}catch(e){}}
+let session={start:0,end:0,dist:0,last:null,logged:0},track=[],series=[],trackPots=[],lastSample=0;
+function hav(a,b){const t=x=>x*Math.PI/180,dLa=t(b.lat-a.lat),dLo=t(b.lon-a.lon),h=Math.sin(dLa/2)**2+Math.cos(t(a.lat))*Math.cos(t(b.lat))*Math.sin(dLo/2)**2;return 12742000*Math.asin(Math.sqrt(h))}
+function onPos(p){
+  const c=p.coords;pos=c;
+  if(c.accuracy&&c.accuracy>40)return;
+  const pt={lat:c.latitude,lon:c.longitude};
+  if(!session.last){session.last=pt;track.push(pt);return}
+  const d=hav(session.last,pt);
+  if(d>=4){session.dist+=d;session.last=pt;track.push(pt);if(track.length>2000)track.shift()}
+}
+function sample(n){
+  const now=Date.now();if(now-lastSample<1000)return;lastSample=now;
+  series.push({d:cond.s+cond.m,n});if(series.length>300)series.shift();
+}
+function drawChart(){
+  const c=$('chart'),x=c.getContext('2d'),W=c.width,H=c.height;
+  x.fillStyle='#04141f';x.fillRect(0,0,W,H);x.lineWidth=1;x.font='12px system-ui';
+  [0,50,100].forEach(v=>{const y=H-8-(H-20)*v/100;x.strokeStyle='#12485c';x.beginPath();x.moveTo(34,y);x.lineTo(W,y);x.stroke();x.fillStyle='#8fb3c2';x.fillText(v+'%',2,y+4)});
+  x.fillStyle='#8fb3c2';x.fillText('Damaged road, last '+series.length+' s',40,H-12-(H-20)*.5);
+  if(series.length<2)return;
+  x.strokeStyle='#22d3ee';x.lineWidth=2;x.beginPath();
+  series.forEach((p,i)=>{const px=34+(W-38)*i/(series.length-1),py=H-8-(H-20)*p.d/100;i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();
+}
+function drawTrail(){
+  const c=$('trail'),x=c.getContext('2d'),W=c.width,H=c.height;
+  x.fillStyle='#04141f';x.fillRect(0,0,W,H);
+  if(track.length<2){x.fillStyle='#8fb3c2';x.font='14px system-ui';x.fillText('Your route appears here once GPS shows movement.',16,H/2);return}
+  const k=Math.cos(track[0].lat*Math.PI/180);
+  const pts=track.map(p=>({x:p.lon*k,y:-p.lat})),pp=trackPots.map(p=>({x:p.lon*k,y:-p.lat,sev:p.sev}));
+  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y),minx=Math.min(...xs),maxx=Math.max(...xs),miny=Math.min(...ys),maxy=Math.max(...ys);
+  const pad=16,sc=Math.min((W-2*pad)/((maxx-minx)||1e-9),(H-2*pad)/((maxy-miny)||1e-9)),ox=(W-(maxx-minx)*sc)/2,oy=(H-(maxy-miny)*sc)/2;
+  const X=p=>ox+(p.x-minx)*sc,Y=p=>oy+(p.y-miny)*sc;
+  x.strokeStyle='#22d3ee';x.lineWidth=3;x.beginPath();pts.forEach((p,i)=>i?x.lineTo(X(p),Y(p)):x.moveTo(X(p),Y(p)));x.stroke();
+  pp.forEach(p=>{x.fillStyle=p.sev==='High'?'#dc2626':p.sev==='Moderate'?'#d97706':'#16a34a';x.beginPath();x.arc(X(p),Y(p),6,0,7);x.fill()});
+  const e=pts[pts.length-1];x.fillStyle='#fff';x.beginPath();x.arc(X(e),Y(e),5,0,7);x.fill();
+}
+function renderLive(){
+  const p2=n=>String(n).padStart(2,'0');
+  $('sSpeed').textContent=pos&&pos.speed!=null&&!isNaN(pos.speed)?Math.round(pos.speed*3.6):'-';
+  $('sDist').textContent=(session.dist/1000).toFixed(1);
+  const sec=session.start?Math.floor(((running||!session.end?Date.now():session.end)-session.start)/1000):0;
+  $('sTime').textContent=p2(Math.floor(sec/60))+':'+p2(sec%60);
+  $('sPot').textContent=session.logged;
+  $('sRate').textContent=session.dist>=200?(session.logged/(session.dist/1000)).toFixed(1):'-';
+  drawChart();drawTrail();
+}
+function renderPanels(){
+  renderLive();
+  const t=lastTop;
+  $('dType').textContent=t?t.type:'None yet';$('dConf').textContent=t?(t.conf*100).toFixed(1)+'%':'-';
+  $('dSize').textContent=t?t.size.toLocaleString()+' px\u00b2':'-';
+  $('dSev').innerHTML=t?'<span class="badge '+t.sev+'">'+t.sev+'</span>':'-';
+  $('pS').textContent=cond.s+'%';$('pM').textContent=cond.m+'%';$('pH').textContent=cond.h+'%';$('dmgPct').textContent=(cond.s+cond.m)+'%';
+  $('donut').style.background='conic-gradient(#16a34a 0 '+cond.h+'%,#d97706 '+cond.h+'% '+(cond.h+cond.m)+'%,#dc2626 '+(cond.h+cond.m)+'% 100%)';
+}
+let cropFor=null;
+function renderCrop(){
+  const t=lastTop;if(!t||cropFor===t)return;cropFor=t;
+  const cc=$('crop').getContext('2d'),im=new Image();im.onload=()=>{cc.clearRect(0,0,110,84);cc.drawImage(im,0,0)};im.src=t.crop;
+}
+function renderList(){
+  const el=$('loglist');el.innerHTML='';
+  if(!log.length){el.innerHTML='<p>No inspections yet.</p>';return}
+  log.forEach(h=>{const r=document.createElement('div');r.className='row';
+    r.innerHTML='<img alt="" src="'+h.img+'"><span>'+h.t+'<br>'+(h.lat!=null?h.lat+', '+h.lon:'No GPS fix')+'<br>'+Math.round(h.conf*100)+'% '+(h.sev?'<span class="badge '+h.sev+'">'+h.sev+'</span>':'')+'</span>';el.appendChild(r)});
+}
+function renderDash(){renderPanels();renderCrop();renderList()}
+let listLen=-1;
+setInterval(()=>{if($('logp').hidden)return;renderPanels();renderCrop();if(log.length!==listLen||(log[0]&&log[0].t!==listTop)){listLen=log.length;listTop=log[0]&&log[0].t;renderList()}},700);
+let listTop='';
+try{const v=JSON.parse(localStorage.getItem('pw-log')||'[]');if(Array.isArray(v))log=v}catch(e){}
+
+async function loop(){
+  while(running){
+    try{
+      if(vid.videoWidth){
+        const L=letterbox(vid,vid.videoWidth,vid.videoHeight),t0=performance.now();
+        dets=decode(await infer(L),L);
+        ms=ms?ms*.8+(performance.now()-t0)*.2:performance.now()-t0;
+        evaluate(L);
+      }
+    }catch(e){
+      if(provider==='webgpu'){provider='wasm';try{sess=await makeSession(['wasm']);continue}catch(e2){e=e2}}
+      status('Error: '+(e&&e.message?e.message:e));stopAll();return;
+    }
+    await new Promise(r=>setTimeout(r,0));
+  }
+}
+function stopAll(){
+  session.end=Date.now();running=false;stopLink();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  try{if(wake)wake.release()}catch(e){}
+  $('bar').hidden=true;$('alert').hidden=true;$('intro').hidden=false;$('start').disabled=false;
+}
+$('start').onclick=async()=>{
+  $('start').disabled=true;$('note').textContent='Loading model...';
+  const motionP=askMotion();   // must be asked straight after the tap (iPhone rule)
+  try{audio=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}
+  if(!await loadModel()){$('start').disabled=false;return}
+  $('note').textContent='';
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false})}
+  catch(e){$('note').textContent='Camera is blocked. Allow camera access in your browser settings and try again.';$('start').disabled=false;return}
+  vid.srcObject=stream;await vid.play();
+  $('intro').hidden=true;$('bar').hidden=false;running=true;status('Watching the road');
+  session={start:Date.now(),end:0,dist:0,last:null,logged:0};track=[];series=[];trackPots=[];
+  await startLink(motionP);
+  try{navigator.geolocation.watchPosition(onPos,()=>{},{enableHighAccuracy:true})}catch(e){}
+  try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+  draw();loop();
+};
+$('stop').onclick=()=>{stopAll();status('Stopped')};
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Sound off':'Sound on';if(muted)try{speechSynthesis.cancel()}catch(e){}};
+$('logbtn').onclick=()=>{renderDash();$('logp').hidden=false};
+$('dash2').onclick=()=>{renderDash();$('logp').hidden=false};
+$('closelog').onclick=()=>$('logp').hidden=true;
+$('clear').onclick=()=>{log=[];lastTop=null;cropFor=null;saveLog();renderDash()};
+$('file').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const msg=$('pnote');
+  if(running){msg.textContent='Stop the camera first, then analyze a photo.';return}
+  msg.textContent='Analyzing...';
+  if(!sess&&!await loadModel()){msg.textContent=$('note').textContent||'The model could not load.';return}
+  const img=new Image();
+  img.onload=async()=>{
+    try{
+      const W=img.naturalWidth,H=img.naturalHeight,L=letterbox(img,W,H),ds=decode(await infer(L),L),pots=ds.filter(isPot);
+      const c=$('photo'),k=Math.min(1,900/W);c.width=Math.round(W*k);c.height=Math.round(H*k);
+      const x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);x.lineWidth=Math.max(2,c.width/250);
+      ds.forEach(d=>{x.strokeStyle=isPot(d)?'#f59e0b':'#22d3ee';x.strokeRect(d.x*k,d.y*k,d.w*k,d.h*k)});
+      c.hidden=false;cond=condOf(pots,W,H);
+      if(pots.length)record(img,W,H,pots,false);
+      msg.textContent=pots.length?pots.length+' pothole'+(pots.length>1?'s':'')+' found.':'No potholes found.';
+      renderDash();
+    }catch(err){msg.textContent='Could not analyze: '+(err&&err.message?err.message:err)}
+  };
+  img.onerror=()=>{msg.textContent='That file could not be read as an image.'};
+  img.src=URL.createObjectURL(f);
+};
+$('csv').onclick=()=>{
+  const rows=['time,latitude,longitude,confidence,severity,size_px2',...log.map(h=>[h.t,h.lat??'',h.lon??'',h.conf,h.sev??'',h.size??''].join(','))];
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv'}));a.download='potholes.csv';a.click();
+};
+
+/* ---- Python server link: sensors, camera sightings and live log ---- */
+const dev=(()=>{try{return localStorage.pwDev||(localStorage.pwDev=Math.random().toString(36).slice(2,10))}catch(e){return Math.random().toString(36).slice(2,10)}})();
+const tok=new URLSearchParams(location.search).get('token')||'';
+const wsBase=(location.protocol==='https:'?'wss://':'ws://')+location.host;
+const qs=x=>'?token='+encodeURIComponent(tok)+(x||'');
+let sendWs=null,linking=false,mq=[],camQ=[],sendTimer=null,lastCam=0,srvItems=[],xs={conf:0,felt:0,seen:0};
+let sbuf=[],sTotal=0,sthr=3.5,smarks=[];
+$('scsv').href='/api/potholes.csv'+qs();$('sgeo').href='/api/potholes.geojson'+qs();
+function askMotion(){
+  try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')
+    return DeviceMotionEvent.requestPermission().then(r=>r==='granted').catch(()=>false)}catch(e){}
+  return Promise.resolve(typeof DeviceMotionEvent!=='undefined');
+}
+function onMotion(e){
+  const a=e.accelerationIncludingGravity;if(!a||a.x==null||a.y==null||a.z==null)return;
+  if(mq.length<4000)mq.push([+performance.now().toFixed(1),+a.x.toFixed(3),+a.y.toFixed(3),+a.z.toFixed(3)]);
+}
+function camSight(pots,W,H){
+  const now=performance.now();if(now-lastCam<500)return;
+  const d=pots.find(p=>p.conf>=.5&&zone(p)!=='far');if(!d)return;
+  lastCam=now;camQ.push([+now.toFixed(1),+d.conf.toFixed(2),zone(d),sevOf(d,W,H)]);if(camQ.length>50)camQ.shift();
+}
+function openSender(){
+  if(!linking)return;
+  sendWs=new WebSocket(wsBase+'/ws/sensor'+qs('&device='+dev));
+  sendWs.onopen=()=>{sendWs.send(JSON.stringify({type:'cfg',test:false,sens:3.5}));$('srv').textContent='Server: on'};
+  sendWs.onclose=()=>{$('srv').textContent=linking?'Server: reconnecting':'';if(linking)setTimeout(openSender,2000)};
+}
+async function startLink(motionP){
+  const ok=await motionP;linking=true;xs={conf:0,felt:0,seen:0};showX();mq=[];camQ=[];sbuf=[];sTotal=0;smarks=[];
+  if(ok)window.addEventListener('devicemotion',onMotion);
+  openSender();
+  sendTimer=setInterval(()=>{
+    if(sendWs&&sendWs.readyState===1&&(mq.length||camQ.length)){
+      sendWs.send(JSON.stringify({type:'batch',s:mq,cam:camQ,gps:pos?{lat:pos.latitude,lon:pos.longitude,speed:pos.speed,acc:pos.accuracy}:null}));mq=[];camQ=[];
+    }else if(mq.length>=4000)mq=[];
+  },200);
+}
+function stopLink(){linking=false;window.removeEventListener('devicemotion',onMotion);clearInterval(sendTimer);if(sendWs)sendWs.close();$('srv').textContent=''}
+function showX(){$('xConf').textContent=xs.conf;$('xFelt').textContent=xs.felt;$('xSeen').textContent=xs.seen}
+function flash(t){const a=$('alert');a.textContent=t;a.hidden=false;alertUntil=Date.now()+1500;setTimeout(()=>{if(Date.now()>=alertUntil)a.hidden=true},1600)}
+function renderSrv(){
+  const el=$('srvlog');
+  if(!srvItems.length){el.innerHTML='<p>No entries yet.</p>';return}
+  el.innerHTML=srvItems.map(h=>'<div class="srow"><span>'+h.ts+'<br>'+(h.lat!=null?h.lat.toFixed(5)+', '+h.lon.toFixed(5):'No GPS fix')+' <small>('+h.device+')</small></span><span style="text-align:right">'+(h.peak!=null?h.peak+' m/s&sup2;<br>':'')+'<span class="badge src-'+h.source+'">'+h.source+'</span> <span class="badge '+h.severity+'">'+h.severity+'</span></span></div>').join('');
+}
+function onLive(m){
+  if(m.type==='log'){srvItems=m.items;renderSrv();return}
+  if(m.type==='event'){
+    srvItems.unshift(m);srvItems=srvItems.slice(0,100);renderSrv();
+    if(m.device===dev){if(m.source==='confirmed')xs.conf++;else if(m.source==='felt')xs.felt++;else xs.seen++;showX();
+      if(m.source!=='seen')flash('Bump logged: '+m.severity);smarks.push({n:sTotal,sev:m.severity});
+      try{if(m.source!=='seen'&&navigator.vibrate)navigator.vibrate(120)}catch(e){}}
+    return;
+  }
+  if(m.device!==dev)return;
+  if(m.type==='samples'){m.v.forEach(v=>sbuf.push(v));sTotal+=m.v.length;if(sbuf.length>600)sbuf.splice(0,sbuf.length-600);sthr=m.thr}
+  if(m.type==='stats'){$('xAcc').textContent=m.accel.toFixed(1);$('xPeak').textContent=m.peak10.toFixed(1);$('xHz').textContent=m.hz}
+}
+function connectLive(){
+  const w=new WebSocket(wsBase+'/ws/live'+qs());
+  w.onmessage=e=>{try{onLive(JSON.parse(e.data))}catch(err){}};
+  w.onclose=()=>setTimeout(connectLive,3000);
+}
+function drawS(){
+  const c=$('schart'),x=c.getContext('2d'),W=c.width,H=c.height,R=16,MAX=600;
+  x.fillStyle='#04141f';x.fillRect(0,0,W,H);
+  const Y=v=>H/2-v/R*(H/2-6),X=i=>W-(sbuf.length-i)*W/MAX;
+  x.lineWidth=1;x.strokeStyle='#12485c';x.beginPath();x.moveTo(0,H/2);x.lineTo(W,H/2);x.stroke();
+  x.strokeStyle='#d97706';x.setLineDash([6,6]);[sthr,-sthr].forEach(v=>{x.beginPath();x.moveTo(0,Y(v));x.lineTo(W,Y(v));x.stroke()});x.setLineDash([]);
+  smarks=smarks.filter(m=>sTotal-m.n<MAX);
+  smarks.forEach(m=>{const px=W-(sTotal-m.n)*W/MAX;x.strokeStyle=m.sev==='High'?'#dc2626':m.sev==='Moderate'?'#d97706':'#16a34a';x.lineWidth=4;x.beginPath();x.moveTo(px,0);x.lineTo(px,H);x.stroke()});
+  x.strokeStyle='#22d3ee';x.lineWidth=2;x.beginPath();
+  sbuf.forEach((v,i)=>{const py=Math.max(2,Math.min(H-2,Y(v)));i?x.lineTo(X(i),py):x.moveTo(X(i),py)});x.stroke();
+}
+setInterval(()=>{if(!$('logp').hidden)drawS()},150);
+connectLive();
+</script>
+</body>
+</html>
